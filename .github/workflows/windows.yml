@@ -1,0 +1,28 @@
+name: SnipCast Windows
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Package SnipCast
+        run: .\build.bat
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SnipCast-Windows-x64
+          path: dist/SnipCast.exe
+          if-no-files-found: error
