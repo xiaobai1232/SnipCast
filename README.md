@@ -37,7 +37,7 @@ Install 64-bit Python 3.11 with Tk and the Microsoft YaHei fonts on Windows 10 o
 ## 打包 / Build
 
 在 Windows 项目目录运行 `build.bat`，生成 `dist\SnipCast.exe`。脚本优先使用项目的虚拟环境。
-Run `build.bat` on Windows to build a standalone executable. The GitHub Actions workflow supports manual builds and prepares a draft release for version tags such as `v1.0.0`.
+Run `build.bat` on Windows to build a standalone executable. The GitHub Actions workflow builds a downloadable artifact on manual runs and version tags such as `v1.0.0`.
 
 ## 许可 / License
 
