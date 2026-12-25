@@ -80,7 +80,7 @@ def enum_visible_windows() -> list[tuple[int, int, int, int]]:
     return rects
 
 
-def copy_image_to_clipboard(img: Image.Image) -> None:
+def copy_image_to_clipboard(img: Image.Image) -> bool:
     """Copy a PIL Image to the Windows clipboard as CF_DIB."""
     output = io.BytesIO()
     img.convert("RGB").save(output, "BMP")
@@ -96,24 +96,34 @@ def copy_image_to_clipboard(img: Image.Image) -> None:
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
     kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
 
     h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
     if not h_mem:
-        return
+        return False
     ptr = kernel32.GlobalLock(h_mem)
     if not ptr:
-        return
+        kernel32.GlobalFree(h_mem)
+        return False
     ctypes.memmove(ptr, data, len(data))
     kernel32.GlobalUnlock(h_mem)
 
-    if user32.OpenClipboard(None):
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    try:
+        if not user32.OpenClipboard(None):
+            return False
         try:
-            user32.EmptyClipboard()
-            user32.SetClipboardData(CF_DIB, h_mem)
+            if not user32.EmptyClipboard() or not user32.SetClipboardData(CF_DIB, h_mem):
+                return False
+            h_mem = None  # The clipboard now owns the allocated bitmap.
+            return True
         finally:
             user32.CloseClipboard()
+    finally:
+        if h_mem:
+            kernel32.GlobalFree(h_mem)
 
 
 def copy_text_to_clipboard(root, text: str) -> None:
@@ -147,6 +157,7 @@ def grab_clipboard_content(root) -> tuple[str, Image.Image | str | None]:
 class GlobalHotkeyManager:
     """Lightweight Windows RegisterHotKey loop running on a daemon thread."""
 
+    MOD_SHIFT = 0x0004
     VK_F1 = 0x70
     VK_F3 = 0x72
     VK_F9 = 0x78
@@ -169,8 +180,14 @@ class GlobalHotkeyManager:
         self.thread_id = kernel32.GetCurrentThreadId()
 
         registered = []
-        for hk_id, vk in ((1, self.VK_F1), (2, self.VK_F3), (3, self.VK_F9)):
-            if user32.RegisterHotKey(None, hk_id, 0, vk):
+        bindings = (
+            (1, 0, self.VK_F1),
+            (2, 0, self.VK_F3),
+            (3, 0, self.VK_F9),
+            (4, self.MOD_SHIFT, self.VK_F1),
+        )
+        for hk_id, modifiers, vk in bindings:
+            if user32.RegisterHotKey(None, hk_id, modifiers, vk):
                 registered.append(hk_id)
 
         msg = wintypes.MSG()

@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import winreg
 from datetime import datetime
 from tkinter import filedialog, messagebox
 
@@ -21,6 +22,34 @@ from win_utils import (
     get_virtual_screen_bounds,
     grab_clipboard_content,
 )
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def startup_enabled():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            value, kind = winreg.QueryValueEx(key, "SnipCast")
+            return kind == winreg.REG_SZ and bool(value)
+    except FileNotFoundError:
+        return False
+
+
+def set_startup(enabled):
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if enabled:
+            if getattr(sys, "frozen", False):
+                command = [sys.executable]
+            else:
+                pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+                command = [pythonw, os.path.abspath(__file__)]
+            winreg.SetValueEx(key, "SnipCast", 0, winreg.REG_SZ, subprocess.list2cmdline(command))
+        else:
+            try:
+                winreg.DeleteValue(key, "SnipCast")
+            except FileNotFoundError:
+                pass
 
 
 def default_output_dir() -> str:
@@ -237,8 +266,9 @@ class SnipCastApp:
         self._restore_main_after_record = False
         self.tray_icon: pystray.Icon | None = None
 
+        self.startup_var = tk.BooleanVar(value=False)
+        self._refresh_startup()
         build_panel(self)
-        self.root.deiconify()
         self._start_tray_icon()
         self.hotkeys = GlobalHotkeyManager(
             self.root,
@@ -246,6 +276,7 @@ class SnipCastApp:
                 1: lambda: self.start_snip(from_hotkey=True),
                 2: self.paste_from_clipboard,
                 3: self.toggle_record_hotkey,
+                4: lambda: self.start_snip(from_hotkey=True, scroll_only=True),
             },
         )
         # Clicking window X hides to system tray (true background mode)
@@ -256,19 +287,40 @@ class SnipCastApp:
             pystray.MenuItem("打开主面板", lambda _i, _m: self.root.after(0, self.show_main_window), default=True),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("区域截图 (F1)", lambda _i, _m: self.root.after(0, lambda: self.start_snip(from_hotkey=True))),
+            pystray.MenuItem("滚动截图 (Shift+F1)", lambda _i, _m: self.root.after(0, lambda: self.start_snip(scroll_only=True))),
             pystray.MenuItem("剪贴板贴图 (F3)", lambda _i, _m: self.root.after(0, self.paste_from_clipboard)),
             pystray.MenuItem("框选录屏 (F9)", lambda _i, _m: self.root.after(0, lambda: self.start_region_select(from_hotkey=True))),
             pystray.MenuItem("打开保存目录", lambda _i, _m: self.root.after(0, self.open_output_dir)),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("开机自启", lambda _i, _m: self.root.after(0, self.toggle_startup),
+                             checked=lambda _item: self.startup_checked),
             pystray.MenuItem("完全退出", lambda _i, _m: self.root.after(0, self._quit_app)),
         )
-        self.tray_icon = pystray.Icon("SnipCast", logo().resize((64, 64), Image.Resampling.LANCZOS), "SnipCast · F1 截图 / F3 贴图 / F9 录屏", menu)
+        self.tray_icon = pystray.Icon("SnipCast", logo().resize((64, 64), Image.Resampling.LANCZOS), "SnipCast · F1 截图 / Shift+F1 滚动截图 / F3 贴图 / F9 录屏", menu)
         threading.Thread(target=self.tray_icon.run, daemon=True).start()
+
+    def _refresh_startup(self):
+        try:
+            self.startup_checked = startup_enabled()
+        except OSError:
+            self.startup_checked = False
+            self.status_var.set("无法读取开机自启设置")
+        self.startup_var.set(self.startup_checked)
+        if self.tray_icon:
+            self.tray_icon.update_menu()
+
+    def toggle_startup(self):
+        try:
+            set_startup(not startup_enabled())
+        except OSError as exc:
+            messagebox.showerror("开机自启", f"更新开机自启设置失败：{exc}", parent=self.root)
+        self._refresh_startup()
 
     def hide_to_tray(self) -> None:
         self.root.withdraw()
 
     def show_main_window(self) -> None:
+        self._refresh_startup()
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
@@ -289,7 +341,7 @@ class SnipCastApp:
 
     # --- Screenshot and pinning ---
 
-    def start_snip(self, from_hotkey: bool = False) -> None:
+    def start_snip(self, from_hotkey: bool = False, scroll_only: bool = False) -> None:
         if self.is_recording or self.is_snipping:
             return
         self.is_snipping = True
@@ -304,7 +356,7 @@ class SnipCastApp:
             self.status_var.set(msg)
 
         delay = 40 if from_hotkey else 160
-        self.root.after(delay, lambda: SnipOverlay(self.root, self.output_dir.get(), done))
+        self.root.after(delay, lambda: SnipOverlay(self.root, self.output_dir.get(), done, scroll_only))
 
     def paste_from_clipboard(self) -> None:
         kind, payload = grab_clipboard_content(self.root)

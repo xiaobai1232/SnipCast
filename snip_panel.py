@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 BG, INK, SUB, LINE = "#f4f6fa", "#19263d", "#596a83", "#e0e6ef"
 BLUE, ICE = "#255ddd", "#eaf1ff"
-W, H = 472, 514
+W, H = 472, 578
 S = 3
 
 
@@ -59,6 +59,11 @@ class Art:
                 a,b = 12+i*dist, 12+j*dist
                 stroke((a-5*i,b),(a,b),(a,b-5*j))
             rect(8,8,16,16,4,"#ffb483" if name == "logo" else color)
+        elif name == "scroll":
+            stroke((3,8),(3,2),(21,2),(21,8))
+            stroke((3,16),(3,22),(21,22),(21,16))
+            stroke((12,5),(12,17))
+            stroke((7,12),(12,17),(17,12))
         elif name == "pin":
             stroke((9,3),(21,15))
             stroke((10,5),(7,11),(3,12),(12,21),(13,17),(19,14))
@@ -95,16 +100,16 @@ def backdrop(path, status):
     a = Art(W,H,BG)
     a.glyph("logo",22,19,k=1.5)
     a.text(70,36,"SnipCast",20,INK,True)
-    a.box(22,244,428,204,15,"white",LINE)
-    a.text(24,222,"录屏设置",15,INK,True)
-    a.text(42,276,"帧率")
-    a.text(42,320,"格式")
-    for y in (346,394):
+    a.box(22,308,428,204,15,"white",LINE)
+    a.text(24,286,"录屏设置",15,INK,True)
+    a.text(42,340,"帧率")
+    a.text(42,384,"格式")
+    for y in (410,458):
         a.box(42,y,388,1,0,LINE)
-    a.text(42,421,"保存到",12,SUB)
-    a.text(94,421,path,12,INK,limit=267)
-    a.box(23,478,7,7,4,"#1ca67b")
-    a.text(39,481,status.replace("\n"," "),12,SUB,limit=289)
+    a.text(42,485,"保存到",12,SUB)
+    a.text(94,485,path,12,INK,limit=267)
+    a.box(23,542,7,7,4,"#1ca67b")
+    a.text(39,545,status.replace("\n"," "),12,SUB,limit=289)
     return a
 
 
@@ -130,11 +135,11 @@ def option(label, selected, hover):
     return a
 
 
-def toggle(label, on, hover):
-    a = Art(186,34,"white")
+def toggle(label, on, hover, width=186, bg="white"):
+    a = Art(width,34,bg)
     a.text(0,17,label,13,BLUE if hover else INK)
-    a.box(150,7,36,20,10,BLUE if on else "#abb7c9")
-    a.box(169 if on else 153,10,14,14,7,"white")
+    a.box(width-36,7,36,20,10,BLUE if on else "#abb7c9")
+    a.box(width-(17 if on else 33),10,14,14,7,"white")
     return a
 
 
@@ -187,9 +192,12 @@ def build_panel(app):
 
     def help_dialog():
         messagebox.showinfo("SnipCast · 快捷操作", "F1  截图    F3  贴图    F9  框选录屏 / 停止\n\n"
+            "Shift+F1  滚动截图：框选网页或表格，向下滚动并稍停。每次保留半屏重叠，完成后预览长图。\n\n"
             "截图时悬停可放大取色，按 C 复制色值。框选后可标注、保存或贴图。\n\n"
             "拖动贴图可移动，滚轮缩放，右键调整透明度或保存。双击或按 Esc 关闭。", parent=root)
 
+    button(163,20,lambda h: toggle("开机自启",app.startup_var.get(),h,98,BG),
+           app.toggle_startup,app.startup_var)
     button(267,21,lambda h: link("帮助",66,"help",h),help_dialog)
     button(341,21,lambda h: link("隐藏到托盘",109,"tray",h),app.hide_to_tray)
     for i,(kind,label,key,cmd) in enumerate((
@@ -197,16 +205,28 @@ def build_panel(app):
         ("record","框选录屏","F9",app.start_region_select), ("screen","全屏录屏","",app.start_fullscreen))):
         button(22+i%2*220,75+i//2*70,
                lambda h,k=kind,l=label,s=key: action(k,l,s,h),cmd)
-    for y,var,items in ((259,app.fps_var,(("30 FPS",30),("60 FPS",60))),
-                        (303,app.fmt_var,(("MP4 · H.264","mp4"),("GIF 动图","gif")))):
+    button(22,215,scroll_action,lambda: app.start_snip(scroll_only=True))
+    for y,var,items in ((323,app.fps_var,(("30 FPS",30),("60 FPS",60))),
+                        (367,app.fmt_var,(("MP4 · H.264","mp4"),("GIF 动图","gif")))):
         for i,(label,value) in enumerate(items):
             button(114+i*162,y,lambda h,l=label,v=var,n=value: option(l,v.get()==n,h),
                    lambda v=var,n=value: v.set(n),var)
     for x,label,var in ((42,"录制鼠标指针",app.cursor_var),(244,"显示录制边框",app.border_var)):
-        button(x,353,lambda h,l=label,v=var: toggle(l,v.get(),h),
+        button(x,417,lambda h,l=label,v=var: toggle(l,v.get(),h),
                lambda v=var: v.set(not v.get()),var)
-    button(376,405,lambda h: link("更改",54,None,h,bg="white"),app.choose_dir)
-    button(343,206,lambda h: link("打开目录",107,"folder",h),app.open_output_dir)
-    app.open_file_btn = button(337,465,lambda h: link("最近录制",113,"play",h,bool(app.last_file)),
+    button(376,469,lambda h: link("更改",54,None,h,bg="white"),app.choose_dir)
+    button(343,270,lambda h: link("打开目录",107,"folder",h),app.open_output_dir)
+    app.open_file_btn = button(337,529,lambda h: link("最近录制",113,"play",h,bool(app.last_file)),
                                app.open_last_file,app.status_var)
     app.open_file_btn.configure(state="disabled",cursor="arrow")
+
+
+def scroll_action(hover):
+    a = Art(428,52,BG)
+    a.box(0,0,428,52,13,"#e4eeff" if hover else "white","#acc6ff" if hover else LINE)
+    a.glyph("scroll",17,14)
+    a.text(54,26,"滚动截图",15,INK,True)
+    a.text(140,26,"向下滚动拼接长图",13,SUB)
+    a.box(334,14,78,24,7,BG)
+    a.text(373,26,"Shift+F1",12,SUB,True,True)
+    return a

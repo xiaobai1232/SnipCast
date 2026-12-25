@@ -5,7 +5,9 @@ import os
 import time
 import tkinter as tk
 from datetime import datetime
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
+
+from scroll_capture import MAX_PIXELS, ScrollCapture
 
 import snip_toolbar as bar
 
@@ -145,12 +147,13 @@ class SnipOverlay(tk.Toplevel):
 
     BLOCK = 12
 
-    def __init__(self, master: tk.Tk, default_save_dir: str, on_done):
+    def __init__(self, master: tk.Tk, default_save_dir: str, on_done, scroll_only=False):
         super().__init__(master)
         self.withdraw()
         self.attributes("-alpha", 0.0)
         self.default_save_dir = default_save_dir
         self.on_done = on_done
+        self.scroll_only = scroll_only
 
         vx, vy, vw, vh = get_virtual_screen_bounds()
         self.vx, self.vy, self.vw, self.vh = vx, vy, vw, vh
@@ -396,9 +399,16 @@ class SnipOverlay(tk.Toplevel):
             if key in bar.COLORS:
                 self.draw_color = key
                 if self.editor:
-                    self.editor.configure(fg=key, bg=self._editor_background())
+                    self._queue_editor_paint()
+                    self.editor.focus_set()
                 self._paint_toolbar()
                 return
+            if self.editor and not key:
+                x, y = self.text_pos
+                w, h = self.editor_size
+                if x <= event.x < x+w and y <= event.y < y+h:
+                    self._editor_mouse(event, "<ButtonPress-1>")
+                    return
             self._finish_text()
             if key:
                 self._activate(key)
@@ -442,6 +452,9 @@ class SnipOverlay(tk.Toplevel):
                 self._brush(event.x, event.y)
 
     def _on_drag(self, event) -> None:
+        if self.editor and self.editor_drag:
+            self._editor_mouse(event, "<B1-Motion>")
+            return
         if self.phase == "select" and self.dragging:
             if abs(event.x - self.start_x) > 4 or abs(event.y - self.start_y) > 4:
                 if not self.drag_moved:
@@ -495,6 +508,9 @@ class SnipOverlay(tk.Toplevel):
                 self._brush(cx, cy)
 
     def _on_release(self, event) -> None:
+        if self.editor and self.editor_drag:
+            self._editor_mouse(event, "<ButtonRelease-1>")
+            return
         if self.phase == "select" and self.dragging:
             self.dragging = False
             self._set_loupe_visible(False)
@@ -517,6 +533,9 @@ class SnipOverlay(tk.Toplevel):
 
             self.sel_box = (x1, y1, x2, y2)
             self.phase = "edit"
+            if self.scroll_only:
+                self._start_scroll()
+                return
             self.canvas.configure(cursor="arrow")
             self._update_mask_and_box(x1, y1, x2, y2)
             self._position_toolbar(x1, y1, x2, y2)
@@ -642,7 +661,7 @@ class SnipOverlay(tk.Toplevel):
             self._show_handles(key == "move")
             self._paint_toolbar()
         elif key in bar.ACTIONS:
-            {"undo": self._undo, "copy": self._action_copy, "pin": self._action_pin,
+            {"scroll": self._start_scroll, "undo": self._undo, "copy": self._action_copy, "pin": self._action_pin,
              "save": self._action_save, "close": self._escape}[key]()
 
     def _escape(self, event=None):
@@ -651,16 +670,22 @@ class SnipOverlay(tk.Toplevel):
         else:
             self._close("已取消截图。")
 
-    def _editor_background(self):
-        return "#243148" if self.draw_color in ("#ffffff", "#ffb31a") else "white"
-
     def _start_text(self, x, y):
         self.text_anchor = (x, y)
-        self.editor = tk.Text(self.canvas, font=("Microsoft YaHei UI", -18, "bold"),
-                              fg=self.draw_color, bg=self._editor_background(),
-                              insertbackground=bar.BLUE, highlightcolor=bar.BLUE, highlightthickness=1,
-                              bd=0, padx=4, pady=2, wrap="none", undo=True, width=1, height=1)
-        self.editor_id = self.canvas.create_window(x, y, anchor="nw", window=self.editor)
+        self.editor_drag = False
+        self.editor_paint_id = None
+        # Keep native IME, selection and undo behind the canvas. Only the RGBA
+        # preview is visible, so the screenshot itself never needs a color key.
+        self.editor = tk.Text(self, font=("Microsoft YaHei UI", -18, "bold"),
+                              highlightthickness=0, bd=0, padx=5, pady=3,
+                              wrap="none", undo=True, width=1, height=1)
+        self.editor.lower(self.canvas)
+        self.editor.configure(xscrollcommand=self._queue_editor_paint,
+                              yscrollcommand=self._queue_editor_paint)
+        self.editor_id = self.canvas.create_image(x, y, anchor="nw")
+        self.editor.bind("<KeyRelease>", self._queue_editor_paint)
+        self.editor.bind("<<Selection>>", self._queue_editor_paint)
+        self.editor.bind("<Configure>", self._queue_editor_paint)
         self.editor.bind("<Return>", self._finish_text)
         self.editor.bind("<Shift-Return>", self._newline)
         self.editor.bind("<<Modified>>", self._fit_editor)
@@ -673,6 +698,8 @@ class SnipOverlay(tk.Toplevel):
 
     def _fit_editor(self, event=None):
         if self.editor:
+            if event and (event.widget is not self.editor or not self.editor.edit_modified()):
+                return
             self.editor.edit_modified(False)
             lines = self.editor.get("1.0", "end-1c").split("\n")
             width = max(90, int(max(map(self.text_font.getlength, lines)))+28)
@@ -682,15 +709,20 @@ class SnipOverlay(tk.Toplevel):
             y = max(t, min(self.text_anchor[1], b-height))
             self.text_pos = (x, y)
             self.canvas.coords(self.editor_id, x, y)
-            self.canvas.itemconfigure(self.editor_id, width=min(width, r-l), height=min(height, b-t))
+            self.editor_size = min(width, r-l), min(height, b-t)
+            self.editor.place(x=x, y=y, width=self.editor_size[0], height=self.editor_size[1])
+            self._queue_editor_paint()
 
     def _finish_text(self, event=None, cancel=False):
         if self.editor:
             self._fit_editor()
             text = self.editor.get("1.0", "end-1c")
             self.canvas.delete(self.editor_id)
+            if self.editor_paint_id:
+                self.after_cancel(self.editor_paint_id)
             self.editor.destroy()
             self.editor = None
+            self.editor_photo = None
             self.canvas.focus_set()
             if text.strip() and not cancel:
                 x,y = self.text_pos
@@ -815,3 +847,68 @@ class SnipOverlay(tk.Toplevel):
         self._cancel_loupe_timer()
         self.destroy()
         self.on_done(msg)
+
+    def _editor_mouse(self, event, sequence):
+        self.editor_drag = sequence != "<ButtonRelease-1>"
+        x, y = self.text_pos
+        self.editor.event_generate(sequence, x=event.x-x, y=event.y-y)
+        self._queue_editor_paint()
+
+    def _queue_editor_paint(self, *_):
+        if self.editor and not self.editor_paint_id:
+            self.editor_paint_id = self.after_idle(self._paint_editor)
+
+    def _paint_editor(self):
+        field = self.editor
+        if not field:
+            return
+        self.editor_paint_id = None
+        w, h = self.editor_size
+        layer = Image.new("RGBA", (w, h))
+        draw = ImageDraw.Draw(layer)
+        selection = field.tag_ranges("sel")
+        first = int(field.index("@0,0").split(".")[0])
+        last = int(field.index(f"@0,{h-1}").split(".")[0])
+        caret = field.index("insert")
+        for n in range(first, last + 1):
+            start, end = f"{n}.0", f"{n}.end"
+            bounds = field.dlineinfo(start)
+            if not bounds:
+                continue
+            left, y = bounds[:2]
+            if selection and field.compare(selection[0], "<", end) and field.compare(selection[1], ">", start):
+                a, b = left, w
+                if field.compare(selection[0], ">", start):
+                    a += self.text_font.getlength(field.get(start, selection[0]))
+                if field.compare(selection[1], "<", end):
+                    b = left + self.text_font.getlength(field.get(start, selection[1]))
+                draw.rectangle((a, y, b, y+24), fill="#bcd9ff")
+            draw.text((left, y), field.get(start, end), fill=self.draw_color, font=self.text_font)
+            if caret.startswith(f"{n}."):
+                cx = left + round(self.text_font.getlength(field.get(start, caret)))
+                draw.line((cx, y, cx, y+21), fill=bar.BLUE, width=2)
+        draw.rectangle((0, 0, w-1, h-1), outline=bar.BLUE)
+        self.editor_photo = ImageTk.PhotoImage(layer)
+        self.canvas.itemconfigure(self.editor_id, image=self.editor_photo)
+
+    def _start_scroll(self):
+        x, y, r, b = self.sel_box
+        if r-x < 80 or b-y < 120 or (r-x)*(b-y) > MAX_PIXELS:
+            messagebox.showinfo("滚动截图", "请框选至少 80 × 120 像素的内容区，避开工具栏和滚动条。", parent=self)
+            if not self.scroll_only:
+                return
+            self.phase = "select"
+            self.drag_moved = False
+            self.sel_box = self.hover_win_box = None
+            self._reveal((0, 0, self.vw, self.vh))
+            for item in (self.border_item, self.info_bg):
+                self.canvas.itemconfigure(item, state=tk.HIDDEN)
+            return
+        if self.annotations and not messagebox.askyesno(
+                "滚动截图", "将从原始选区开始拼接，不保留已有标注。是否继续？", parent=self):
+            return
+        first = self.full_img.crop(self.sel_box)
+        box = (x+self.vx, y+self.vy, r+self.vx, b+self.vy)
+        self._cancel_loupe_timer()
+        self.destroy()
+        ScrollCapture(self.master, box, first, self.default_save_dir, self.on_done)

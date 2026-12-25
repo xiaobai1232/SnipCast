@@ -9,7 +9,7 @@ TOOLS = {
     "move": "移动或调整选区", "rect": "矩形", "oval": "椭圆", "arrow": "箭头",
     "pen": "画笔", "highlight": "荧光笔", "mosaic": "马赛克 · 拖动涂抹", "text": "文字 · 点击输入",
 }
-ACTIONS = {"undo": "撤销  Ctrl+Z", "pin": "贴图  F3", "save": "保存  Ctrl+S",
+ACTIONS = {"scroll": "滚动截图 · 向下滚动拼长图", "undo": "撤销  Ctrl+Z", "pin": "贴图  F3", "save": "保存  Ctrl+S",
            "close": "取消  Esc", "copy": "复制  Ctrl+C"}
 COLORS = {"#ef4054": "红色", "#ffb31a": "黄色", "#16bb83": "绿色",
           "#3386ff": "蓝色", "#252c39": "黑色", "#ffffff": "白色"}
@@ -52,7 +52,7 @@ def render(tool, color, hover):
     d = ImageDraw.Draw(image)
     for key, (left, right) in ITEMS.items():
         x, y = (left + right)*s//2, 27*s
-        if key in ("undo", next(iter(COLORS))):
+        if key in ("scroll", next(iter(COLORS))):
             d.line(((left-7)*s, 17*s, (left-7)*s, 37*s), "#dbe1eb", s)
         if key in COLORS:
             if key == color or key == hover:
@@ -94,6 +94,11 @@ def render(tool, color, hover):
             line((-7,-4), (-7,-7), (7,-7), (7,-4))
             line((0,-7), (0,7))
             line((-4,7), (4,7))
+        elif key == "scroll":
+            line((-7,-4),(-7,-8),(7,-8),(7,-4))
+            line((-7,4),(-7,8),(7,8),(7,4))
+            line((0,-5),(0,4))
+            line((-4,0),(0,4),(4,0))
         elif key == "undo":
             line((-2,-8), (-7,-3), (-2,2))
             line((-7,-3), (2,-3))
