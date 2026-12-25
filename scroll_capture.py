@@ -1,5 +1,8 @@
 """Vertical screenshot stitching for manually scrolled Windows applications."""
+from bisect import bisect_right
 from collections import Counter
+import ctypes
+import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +15,25 @@ from snip_panel import Art, BG, BLUE, INK, LINE, SUB
 from win_utils import copy_image_to_clipboard, get_virtual_screen_bounds
 
 
-MAX_PIXELS = 32_000_000
+def pixel_limit(memory_gib):
+    for minimum, millions in ((64, 300), (32, 200), (16, 100), (8, 50)):
+        if memory_gib >= minimum:
+            return millions * 1_000_000
+    return 32_000_000
+
+
+def installed_memory_gib():
+    # Installed capacity avoids dropping a tier due to hardware-reserved RAM.
+    kib = ctypes.c_ulonglong()
+    try:
+        if ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(kib)):
+            return kib.value / (1024 ** 2)
+    except (AttributeError, OSError):
+        pass
+    return 0
+
+
+MAX_PIXELS = pixel_limit(installed_memory_gib())
 
 
 def action(parent, title, command, scale, primary=False, width=92):
@@ -132,7 +153,7 @@ class Strip:
             return
         w, h = frame.size
         if w*(self.height+shift) > MAX_PIXELS:
-            self.warning = "已达长度上限，请完成"
+            self.warning = f"已达 {MAX_PIXELS//10_000} 万像素上限"
             return
         # Cut both images at the same content row. A frozen heading stays
         # on the first page and a fixed footer only appears on the last.
@@ -146,13 +167,47 @@ class Strip:
         self.warning = ""
 
     def compose(self):
-        result = Image.new("RGB", (self.last.width, self.height))
-        top = 0
-        for piece in self.chunks:
-            result.paste(piece, (0, top))
-            top += piece.height
-        result.paste(self.last.crop((0, self.start, self.last.width, self.last.height)), (0, top))
+        return StripView(self).rows(0, self.height)
+
+
+class StripView:
+    """Index the original pieces without copying pixels, including the unfinished tail."""
+    def __init__(self, strip):
+        self.size = strip.last.width, strip.height
+        self.pieces = [*strip.chunks, strip.last]
+        self.starts = [0]
+        for piece in strip.chunks:
+            self.starts.append(self.starts[-1] + piece.height)
+        self.tail_offset = strip.start
+
+    def rows(self, first, end):
+        width, height = self.size
+        begin = first
+        result = Image.new("RGB", (width, end-first))
+        index = bisect_right(self.starts, first)-1
+        while first < end:
+            tail = index == len(self.starts)-1
+            stop = min(end, height if tail else self.starts[index+1])
+            y = first-self.starts[index] + (self.tail_offset if tail else 0)
+            part = self.pieces[index].crop((0, y, width, y+stop-first))
+            result.paste(part, (0, first-begin))
+            first = stop
+            index += 1
         return result
+
+    def tile(self, size, first, end):
+        """Use a common sampling grid and filter margins across tile boundaries."""
+        w, h = self.size
+        if size == self.size:
+            return self.rows(first, end)
+        ratio = h / size[1]
+        lo = max(0, math.floor((first-3)*ratio))
+        hi = min(h, math.ceil((end+3)*ratio))
+        source = self.rows(lo, hi)
+        if size[0] != w:
+            source = source.resize((size[0], hi-lo), Image.Resampling.LANCZOS)
+        return source.resize((size[0], end-first), Image.Resampling.LANCZOS,
+                             box=(0, first*ratio-lo, size[0], min(hi-lo, end*ratio-lo)))
 
 
 class ScrollCapture:
@@ -264,7 +319,7 @@ class ScrollCapture:
             self.root.after_cancel(self.timer)
         self.worker.shutdown(wait=False, cancel_futures=True)
         if self.preview:
-            self.preview.destroy()
+            self._close_preview()
         self.border.destroy()
         self.bar.destroy()
         self.done(message)
@@ -272,11 +327,11 @@ class ScrollCapture:
     def _preview(self):
         self.border.withdraw()
         self.bar.withdraw()
-        try:
-            self.result = self.strip.compose()
-        except MemoryError:
-            self.cancel("内存不足，请缩小滚动截图范围。")
-            return
+        self.source = StripView(self.strip)
+        self.tiles = {}
+        self.pending = None
+        self.tile_timer = None
+        self.layout = None
         warning = self.failure or self.strip.warning
         if not self.strip.chunks:
             warning = "当前仅有首屏" if not warning else "未接上新内容，仅保留首屏"
@@ -288,7 +343,7 @@ class ScrollCapture:
         win.configure(bg="white")
         win.attributes("-topmost", True)
         win.protocol("WM_DELETE_WINDOW", self.cancel)
-        w, h = self.result.size
+        w, h = self.source.size
         px = self.px
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         width = min(max(px(510), w+px(48)), px(960), sw-48)
@@ -332,7 +387,7 @@ class ScrollCapture:
         view.configure(yscrollcommand=self._thumb)
         self.redraw = None
         view.bind("<Configure>", self._schedule_render)
-        win.bind("<MouseWheel>", lambda e: view.yview_scroll(-int(e.delta/120*3), "units"))
+        win.bind("<MouseWheel>", lambda e: view.yview_scroll(-round(e.delta/120*px(84)), "units"))
         win.bind("<Control-c>", lambda e: self.copy())
         win.bind("<Control-s>", lambda e: self.save())
         win.bind("<Escape>", lambda e: self.cancel())
@@ -342,6 +397,7 @@ class ScrollCapture:
     def _thumb(self, first, last):
         if not self.preview:
             return
+        self._request_tiles()
         a, b = float(first), float(last)
         if b-a >= 0.99999:
             self.track.place_forget()
@@ -349,12 +405,16 @@ class ScrollCapture:
         h = self.view.winfo_height()
         self.track.place(relx=1, y=0, anchor="ne", height=h)
         self.track.delete("all")
-        self.track.create_line(self.px(4), a*h+2, self.px(4), max(a*h+6, b*h-2),
+        length = max(self.px(20), (b-a)*h)
+        y = (h-length)*a/(1-(b-a))
+        self.track.create_line(self.px(4), y+3, self.px(4), y+length-3,
                                width=self.px(5), fill="#a6b6cd", capstyle="round")
 
     def _seek(self, event):
         a, b = self.view.yview()
-        self.view.yview_moveto(event.y/max(1, self.view.winfo_height())-(b-a)/2)
+        h = self.view.winfo_height()
+        length = max(self.px(20), (b-a)*h)
+        self.view.yview_moveto((event.y-length/2)/max(1, h-length)*(1-(b-a)))
 
     def _toggle_zoom(self):
         self.fit_all = not self.fit_all
@@ -370,7 +430,7 @@ class ScrollCapture:
         self.redraw = None
         view = self.view
         width, height = view.winfo_width(), view.winfo_height()
-        w, h = self.result.size
+        w, h = self.source.size
         pad = self.px(16)
         scale = min(1, max(1, width-2*pad)/w)
         if self.fit_all is None:
@@ -380,19 +440,70 @@ class ScrollCapture:
         if self.fit_all:
             scale = min(scale, max(1, height-2*pad)/h)
         size = (max(1, round(w*scale)), max(1, round(h*scale)))
-        image = self.result if size == (w, h) else self.result.resize(size, Image.Resampling.LANCZOS)
-        self.photo = ImageTk.PhotoImage(image)
-        self.percent.configure(text=f"{scale:.0%}")
-        left, top = (width-image.width)//2, max(pad, (height-image.height)//2)
+        self.percent.configure(text=f"{scale:.1%}" if scale < 0.1 else f"{scale:.0%}")
+        left, top = (width-size[0])//2, max(pad, (height-size[1])//2)
+        # Bound both the rendered tile and the source rows for overview mode.
+        rows = min(384, max(1, 2_000_000 * size[1] // (w*h)))
+        self.layout = (size, left, top, rows)
+        self._discard_tiles()
         view.delete("all")
-        view.create_rectangle(left-1, top-1, left+image.width, top+image.height, outline=LINE)
-        view.create_image(left, top, anchor="nw", image=self.photo)
-        view.configure(scrollregion=(0, 0, width, max(height, image.height+2*pad)),
-                       yscrollincrement=max(1, min(self.px(28), image.height//25)))
+        view.create_rectangle(left-1, top-1, left+size[0], top+size[1], outline=LINE)
+        view.configure(scrollregion=(0, 0, width, max(height, size[1]+2*pad)),
+                       yscrollincrement=1)
+        self._request_tiles()
+
+    def _discard_tiles(self):
+        if self.pending:
+            self.pending[1].cancel()
+            self.pending = None
+        self.tiles.clear()
+
+    def _request_tiles(self):
+        if self.layout and self.tile_timer is None:
+            self.tile_timer = self.preview.after_idle(self._paint_tiles)
+
+    def _paint_tiles(self):
+        self.tile_timer = None
+        size, left, top, rows = self.layout
+        view = self.view
+        y = int(view.canvasy(0))-top
+        first = max(0, y//rows-1)
+        end = min(math.ceil(size[1]/rows), math.ceil((y+view.winfo_height())/rows)+1)
+        for i in list(self.tiles):
+            if not first <= i < end:
+                view.delete(self.tiles.pop(i)[0])
+        if self.pending:
+            i, job = self.pending
+            if not job.done():
+                self.tile_timer = self.preview.after(10, self._paint_tiles)
+                return
+            self.pending = None
+            if first <= i < end:
+                try:
+                    photo = ImageTk.PhotoImage(job.result())
+                except (MemoryError, OSError, ValueError, tk.TclError):
+                    self.percent.configure(text="预览失败")
+                    return
+                item = view.create_image(left, top+i*rows, anchor="nw", image=photo)
+                self.tiles[i] = item, photo
+        for i in range(first, end):
+            if i not in self.tiles:
+                start = i*rows
+                self.pending = i, self.worker.submit(self.source.tile, size, start,
+                                                     min(start+rows, size[1]))
+                self.tile_timer = self.preview.after(10, self._paint_tiles)
+                break
+
+    def _close_preview(self):
+        for timer in (self.redraw, self.tile_timer):
+            if timer:
+                self.preview.after_cancel(timer)
+        self._discard_tiles()
+        self.preview.destroy()
+        self.preview = self.source = self.layout = None
 
     def _resume(self):
-        self.preview.destroy()
-        self.preview = self.photo = self.result = None
+        self._close_preview()
         self.finishing = False
         self.border.deiconify()
         self.bar.deiconify()
@@ -401,7 +512,7 @@ class ScrollCapture:
 
     def copy(self):
         try:
-            copied = copy_image_to_clipboard(self.result)
+            copied = copy_image_to_clipboard(self.strip.compose())
         except MemoryError:
             copied = False
         if copied:
@@ -415,8 +526,8 @@ class ScrollCapture:
             defaultextension=".png", filetypes=[("PNG 图片", "*.png")])
         if path:
             try:
-                self.result.save(path, format="PNG")
-            except OSError as exc:
+                self.strip.compose().save(path, format="PNG")
+            except (OSError, MemoryError) as exc:
                 messagebox.showerror("保存失败", str(exc), parent=self.preview)
                 return
             self.cancel(f"长图已保存至 {Path(path).name}")
