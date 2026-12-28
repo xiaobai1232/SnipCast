@@ -161,16 +161,16 @@ def build_panel(app):
         return round(v*scale)
 
     root.geometry(f"{px(W)}x{px(H)}")
-    root.iconphoto(True, *(ImageTk.PhotoImage(logo().resize((n,n), Image.Resampling.LANCZOS))
-                           for n in (16, 24, 32, 48, 64)))
     panel = tk.Label(root, bd=0, bg=BG, highlightthickness=0)
     panel.pack(fill="both", expand=True)
 
     def refresh(*_):
+        if root.state() == "withdrawn":
+            return
         panel.image = ImageTk.PhotoImage(backdrop(app.output_dir.get(),app.status_var.get()).render(scale))
         panel.configure(image=panel.image)
 
-    refresh()
+    panel.bind("<Map>", refresh)
     for var in (app.output_dir,app.status_var):
         var.trace_add("write", refresh)
 
@@ -218,7 +218,8 @@ def build_panel(app):
     button(343,270,lambda h: link("打开目录",107,"folder",h),app.open_output_dir)
     app.open_file_btn = button(337,529,lambda h: link("最近录制",113,"play",h,bool(app.last_file)),
                                app.open_last_file,app.status_var)
-    app.open_file_btn.configure(state="disabled",cursor="arrow")
+    if not app.last_file:
+        app.open_file_btn.configure(state="disabled",cursor="arrow")
 
 
 def scroll_action(hover):

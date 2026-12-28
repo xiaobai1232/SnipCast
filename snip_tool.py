@@ -93,6 +93,11 @@ class PinnedWindow(tk.Toplevel):
         self.menu.add_separator()
         self.menu.add_command(label="关闭贴图 (双击 / Esc)", command=self.destroy)
 
+    def destroy(self):
+        super().destroy()
+        self.photo = self.orig_img = None
+        self.widget = self.menu = None
+
     def _start_drag(self, event) -> None:
         self._drag_x = event.x_root - self.winfo_x()
         self._drag_y = event.y_root - self.winfo_y()
@@ -183,7 +188,9 @@ class SnipOverlay(tk.Toplevel):
             front_rects.append(r)
 
         # Freeze full virtual screen once
-        self.full_img = ImageGrab.grab(all_screens=True).convert("RGB")
+        self.full_img = ImageGrab.grab(all_screens=True)
+        if self.full_img.mode != "RGB":
+            self.full_img = self.full_img.convert("RGB")
         self.tk_full = ImageTk.PhotoImage(self.full_img)
 
         self.overrideredirect(True)
@@ -194,6 +201,7 @@ class SnipOverlay(tk.Toplevel):
         self.canvas.pack(fill=tk.BOTH, expand=True)
         dim = Image.blend(self.full_img, Image.new("RGB", (vw, vh), "#101828"), 0.46)
         self.dim = ImageTk.PhotoImage(dim)
+        del dim
         self.screen = tk.PhotoImage(width=vw, height=vh)
         # Start at desktop brightness. Hover only outlines a window.
         self.screen.tk.call(str(self.screen), "copy", str(self.tk_full))
@@ -207,6 +215,7 @@ class SnipOverlay(tk.Toplevel):
         # Pre-create loupe canvas items (debounced so fast mouse movement has 0 micro-stutters)
         self.tk_loupe = None
         self._loupe_after_id = None
+        self._loupe_visible = False
         self.loupe_bg = self.canvas.create_rectangle(0, 0, 0, 0, fill="#0b0f19", outline="#334155", width=1, state=tk.HIDDEN)
         self.loupe_img = self.canvas.create_image(0, 0, anchor="nw", state=tk.HIDDEN)
         self.loupe_ch_h = self.canvas.create_line(0, 0, 0, 0, fill=bar.BLUE, width=1, state=tk.HIDDEN)
@@ -274,6 +283,9 @@ class SnipOverlay(tk.Toplevel):
         return None
 
     def _set_loupe_visible(self, visible: bool) -> None:
+        if self._loupe_visible == visible:
+            return
+        self._loupe_visible = visible
         st = tk.NORMAL if visible else tk.HIDDEN
         for item in (self.loupe_bg, self.loupe_img, self.loupe_ch_h, self.loupe_ch_v, self.loupe_sw, self.loupe_txt):
             self.canvas.itemconfigure(item, state=st)
@@ -776,7 +788,7 @@ class SnipOverlay(tk.Toplevel):
 
     def _compose_final_image(self):
         self._finish_text()
-        return self.preview.copy()
+        return self.preview
 
     def _render(self):
         x1, y1, x2, y2 = self.sel_box
@@ -843,8 +855,21 @@ class SnipOverlay(tk.Toplevel):
         PinnedWindow(self.master, img, is_text=False, pos_x=self.vx + x1, pos_y=self.vy + y1)
         self._close("已原位贴图到屏幕（左键拖拽 · 滚轮缩放 · 双击/Esc 关闭）。")
 
-    def _close(self, msg: str) -> None:
+    def destroy(self):
         self._cancel_loupe_timer()
+        if self.editor and self.editor_paint_id:
+            self.after_cancel(self.editor_paint_id)
+        super().destroy()
+        # Tk children retain their master. Break those cycles and release the
+        # full desktop buffers on the Tk thread, even when a callback still holds us.
+        self.canvas = self.editor = None
+        self.screen = self.tk_full = self.dim = self.full_img = None
+        self.preview = self.brush_mask = self.brush_source = None
+        self.toolbar_photo = self.editor_photo = self.badge = self.tk_loupe = None
+        self.annotations.clear()
+        self.cur_draw = None
+
+    def _close(self, msg: str) -> None:
         self.destroy()
         self.on_done(msg)
 
@@ -909,6 +934,5 @@ class SnipOverlay(tk.Toplevel):
             return
         first = self.full_img.crop(self.sel_box)
         box = (x+self.vx, y+self.vy, r+self.vx, b+self.vy)
-        self._cancel_loupe_timer()
         self.destroy()
         ScrollCapture(self.master, box, first, self.default_save_dir, self.on_done)

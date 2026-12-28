@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox
 
 import imageio_ffmpeg
 import pystray
-from PIL import Image
+from PIL import Image, ImageTk
 from snip_panel import build_panel, logo
 
 from snip_tool import PinnedWindow, SnipOverlay
@@ -268,7 +268,9 @@ class SnipCastApp:
 
         self.startup_var = tk.BooleanVar(value=False)
         self._refresh_startup()
-        build_panel(self)
+        self.open_file_btn = None
+        self.root.iconphoto(True, *(ImageTk.PhotoImage(logo().resize((n,n), Image.Resampling.LANCZOS))
+                                    for n in (16, 24, 32, 48, 64)))
         self._start_tray_icon()
         self.hotkeys = GlobalHotkeyManager(
             self.root,
@@ -321,6 +323,8 @@ class SnipCastApp:
 
     def show_main_window(self) -> None:
         self._refresh_startup()
+        if self.open_file_btn is None:
+            build_panel(self)
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
@@ -518,7 +522,8 @@ class SnipCastApp:
         if out_path and os.path.exists(out_path):
             size_mb = os.path.getsize(out_path) / (1024 * 1024)
             self.last_file = out_path
-            self.open_file_btn.configure(state=tk.NORMAL, cursor="hand2")
+            if self.open_file_btn is not None:
+                self.open_file_btn.configure(state=tk.NORMAL, cursor="hand2")
             self.status_var.set(f"录制完成！已保存至：\n{os.path.basename(out_path)} ({size_mb:.2f} MB)")
         else:
             self.status_var.set("录制保存失败，请检查权限或重试。")

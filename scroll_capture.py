@@ -275,12 +275,13 @@ class ScrollCapture:
         self.label.configure(text=f"{self.strip.height} px   {note}",
                              fg="#ab550d" if self.failure or self.strip.warning else INK)
 
-    def _read(self):
-        frame = ImageGrab.grab(bbox=self.box, all_screens=True)
-        if frame.size != self.strip.last.size:
+    @staticmethod
+    def _read(box, strip):
+        frame = ImageGrab.grab(bbox=box, all_screens=True)
+        if frame.size != strip.last.size:
             raise ValueError("Screen dimensions changed")
         small = sample(frame)
-        self.strip.append(frame, small)
+        strip.append(frame, small)
 
     def _poll(self):
         self.timer = None
@@ -300,7 +301,7 @@ class ScrollCapture:
                 return
             self.timer = self.root.after(45, self._poll)
             return
-        self.job = self.worker.submit(self._read)
+        self.job = self.worker.submit(self._read, self.box, self.strip)
         self.timer = self.root.after(30, self._poll)
 
     def finish(self):
@@ -311,7 +312,7 @@ class ScrollCapture:
         if self.timer:
             self.root.after_cancel(self.timer)
         # Queue a final frame even when the previous poll is still in progress.
-        self.job = self.worker.submit(self._read)
+        self.job = self.worker.submit(self._read, self.box, self.strip)
         self.timer = self.root.after(30, self._poll)
 
     def cancel(self, message="已取消滚动截图。"):
@@ -322,6 +323,7 @@ class ScrollCapture:
             self._close_preview()
         self.border.destroy()
         self.bar.destroy()
+        self.strip = self.job = None
         self.done(message)
 
     def _preview(self):
@@ -501,6 +503,7 @@ class ScrollCapture:
         self._discard_tiles()
         self.preview.destroy()
         self.preview = self.source = self.layout = None
+        self.mark = self.view = self.track = self.zoom = self.percent = None
 
     def _resume(self):
         self._close_preview()
